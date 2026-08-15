@@ -1,0 +1,271 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "$connections": {
+      "type": "Object",
+      "defaultValue": {}
+    }
+  },
+  "triggers": {
+    "When_a_message_is_received_in_a_queue_(auto-complete)": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": {
+          "connection": {
+            "name": "@parameters('$connections')['servicebus']['connectionId']"
+          }
+        },
+        "method": "get",
+        "path": "/@{encodeURIComponent('expense-requests')}/messages/head",
+        "queries": {
+          "queueType": "Main"
+        }
+      },
+      "recurrence": {
+        "frequency": "Second",
+        "interval": 15
+      }
+    }
+  },
+  "actions": {
+    "Parse_expense_JSON": {
+      "type": "ParseJson",
+      "inputs": {
+        "content": "@json(base64ToString(triggerBody()?['ContentData']))",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "employee_name": { "type": "string" },
+            "employee_email": { "type": "string" },
+            "amount": {},
+            "category": { "type": "string" },
+            "description": { "type": "string" },
+            "manager_email": { "type": "string" },
+            "expenseId": { "type": "string" }
+          }
+        }
+      },
+      "runAfter": {}
+    },
+    "Initialize_outcome": {
+      "type": "InitializeVariable",
+      "inputs": {
+        "variables": [{ "name": "outcome", "type": "string", "value": "" }]
+      },
+      "runAfter": { "Parse_expense_JSON": ["Succeeded"] }
+    },
+    "Initialize_decisionStatus": {
+      "type": "InitializeVariable",
+      "inputs": {
+        "variables": [{ "name": "decisionStatus", "type": "string", "value": "pending" }]
+      },
+      "runAfter": { "Initialize_outcome": ["Succeeded"] }
+    },
+    "Initialize_elapsed": {
+      "type": "InitializeVariable",
+      "inputs": {
+        "variables": [{ "name": "elapsed", "type": "integer", "value": 0 }]
+      },
+      "runAfter": { "Initialize_decisionStatus": ["Succeeded"] }
+    },
+    "Call_Validate_Function": {
+      "type": "Http",
+      "inputs": {
+        "method": "POST",
+        "uri": "https://func-cst8917-valid-yh.azurewebsites.net/api/validate",
+        "headers": { "Content-Type": "application/json" },
+        "body": "@body('Parse_expense_JSON')"
+      },
+      "runAfter": { "Initialize_elapsed": ["Succeeded"] }
+    },
+    "Parse_validation_result": {
+      "type": "ParseJson",
+      "inputs": {
+        "content": "@body('Call_Validate_Function')",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "valid": { "type": "boolean" },
+            "errors": { "type": "array" }
+          }
+        }
+      },
+      "runAfter": { "Call_Validate_Function": ["Succeeded"] }
+    },
+    "Condition_Is_Valid": {
+      "type": "If",
+      "expression": {
+        "and": [{ "equals": [ "@body('Parse_validation_result')?['valid']", true ] }]
+      },
+      "runAfter": { "Parse_validation_result": ["Succeeded"] },
+      "actions": {
+        "Condition_Auto_Approve": {
+          "type": "If",
+          "expression": {
+            "and": [{ "less": [ "@float(string(body('Parse_expense_JSON')?['amount']))", 100 ] }]
+          },
+          "actions": {
+            "Set_outcome_auto_approved": {
+              "type": "SetVariable",
+              "inputs": { "name": "outcome", "value": "approved" }
+            }
+          },
+          "else": {
+            "actions": {
+              "Send_Manager_Approval_Email": {
+                "type": "Http",
+                "inputs": {
+                  "method": "POST",
+                  "uri": "https://func-cst8917-valid-yh.azurewebsites.net/api/send-email",
+                  "headers": { "Content-Type": "application/json" },
+                  "body": {
+                    "to": "@body('Parse_expense_JSON')?['manager_email']",
+                    "subject": "@concat('Expense approval needed: ', body('Parse_expense_JSON')?['employee_name'])",
+                    "body": "@concat('Employee: ', body('Parse_expense_JSON')?['employee_name'], ' (', body('Parse_expense_JSON')?['employee_email'], ')\n', 'Amount: $', string(body('Parse_expense_JSON')?['amount']), '\n', 'Category: ', body('Parse_expense_JSON')?['category'], '\n', 'Description: ', body('Parse_expense_JSON')?['description'], '\n\n', 'Approve: https://func-cst8917-valid-yh.azurewebsites.net/api/expenses/', body('Parse_expense_JSON')?['expenseId'], '/decision?decision=approved\n', 'Reject: https://func-cst8917-valid-yh.azurewebsites.net/api/expenses/', body('Parse_expense_JSON')?['expenseId'], '/decision?decision=rejected')"
+                  },
+                  "retryPolicy": { "type": "exponential", "count": 6, "interval": "PT15S", "maximumInterval": "PT2M" }
+                },
+                "runAfter": {}
+              },
+              "Until_Wait_For_Manager_Decision": {
+                "type": "Until",
+                "expression": "@or(not(equals(variables('decisionStatus'), 'pending')), greaterOrEquals(variables('elapsed'), 90))",
+                "limit": { "count": 20, "timeout": "PT10M" },
+                "actions": {
+                  "Delay_Poll_Interval": {
+                    "type": "Wait",
+                    "inputs": { "interval": { "unit": "Second", "count": 10 } },
+                    "runAfter": {}
+                  },
+                  "Increment_Elapsed": {
+                    "type": "IncrementVariable",
+                    "inputs": { "name": "elapsed", "value": 10 },
+                    "runAfter": { "Delay_Poll_Interval": ["Succeeded"] }
+                  },
+                  "Get_Decision_Status": {
+                    "type": "Http",
+                    "inputs": {
+                      "method": "GET",
+                      "uri": "@concat('https://func-cst8917-valid-yh.azurewebsites.net/api/expenses/', body('Parse_expense_JSON')?['expenseId'], '/decision-status')"
+                    },
+                    "runAfter": { "Increment_Elapsed": ["Succeeded"] }
+                  },
+                  "Parse_Decision_Status": {
+                    "type": "ParseJson",
+                    "inputs": {
+                      "content": "@body('Get_Decision_Status')",
+                      "schema": {
+                        "type": "object",
+                        "properties": {
+                          "found": { "type": "boolean" },
+                          "decision": { "type": ["string", "null"] }
+                        }
+                      }
+                    },
+                    "runAfter": { "Get_Decision_Status": ["Succeeded"] }
+                  },
+                  "Condition_Decision_Found": {
+                    "type": "If",
+                    "expression": {
+                      "and": [{ "equals": [ "@body('Parse_Decision_Status')?['found']", true ] }]
+                    },
+                    "actions": {
+                      "Set_decisionStatus_From_Decision": {
+                        "type": "SetVariable",
+                        "inputs": { "name": "decisionStatus", "value": "@body('Parse_Decision_Status')?['decision']" }
+                      }
+                    },
+                    "else": { "actions": {} },
+                    "runAfter": { "Parse_Decision_Status": ["Succeeded"] }
+                  }
+                },
+                "runAfter": { "Send_Manager_Approval_Email": ["Succeeded", "Failed", "Skipped", "TimedOut"] }
+              },
+              "Condition_Timed_Out": {
+                "type": "If",
+                "expression": {
+                  "and": [{ "equals": [ "@variables('decisionStatus')", "pending" ] }]
+                },
+                "actions": {
+                  "Set_outcome_escalated": {
+                    "type": "SetVariable",
+                    "inputs": { "name": "outcome", "value": "escalated" }
+                  }
+                },
+                "else": {
+                  "actions": {
+                    "Set_outcome_from_manager_decision": {
+                      "type": "SetVariable",
+                      "inputs": { "name": "outcome", "value": "@variables('decisionStatus')" }
+                    }
+                  }
+                },
+                "runAfter": { "Until_Wait_For_Manager_Decision": ["Succeeded"] }
+              }
+            }
+          },
+          "runAfter": {}
+        },
+        "Publish_Outcome_To_Topic": {
+          "type": "Http",
+          "inputs": {
+            "method": "POST",
+            "uri": "https://func-cst8917-valid-yh.azurewebsites.net/api/publish-outcome",
+            "headers": { "Content-Type": "application/json" },
+            "body": {
+              "expense": "@body('Parse_expense_JSON')",
+              "outcome": "@variables('outcome')"
+            }
+          },
+          "runAfter": { "Condition_Auto_Approve": ["Succeeded"] }
+        },
+        "Send_Employee_Final_Email": {
+          "type": "Http",
+          "inputs": {
+            "method": "POST",
+            "uri": "https://func-cst8917-valid-yh.azurewebsites.net/api/send-email",
+            "headers": { "Content-Type": "application/json" },
+            "body": {
+              "to": "@body('Parse_expense_JSON')?['employee_email']",
+              "subject": "@concat('Your expense was ', variables('outcome'))",
+              "body": "@concat('Hi ', body('Parse_expense_JSON')?['employee_name'], ',\n\nYour expense of $', string(body('Parse_expense_JSON')?['amount']), ' for \"', body('Parse_expense_JSON')?['description'], '\" (', body('Parse_expense_JSON')?['category'], ') has a final status of: ', toUpper(variables('outcome')), '.')"
+            },
+            "retryPolicy": { "type": "exponential", "count": 6, "interval": "PT15S", "maximumInterval": "PT2M" }
+          },
+          "runAfter": { "Publish_Outcome_To_Topic": ["Succeeded"] }
+        }
+      },
+      "else": {
+        "actions": {
+          "Condition_Has_Employee_Email": {
+            "type": "If",
+            "expression": {
+              "and": [{ "not": { "equals": [ "@body('Parse_expense_JSON')?['employee_email']", null ] } }]
+            },
+            "actions": {
+              "Send_Validation_Error_Email": {
+                "type": "Http",
+                "inputs": {
+                  "method": "POST",
+                  "uri": "https://func-cst8917-valid-yh.azurewebsites.net/api/send-email",
+                  "headers": { "Content-Type": "application/json" },
+                  "body": {
+                    "to": "@body('Parse_expense_JSON')?['employee_email']",
+                    "subject": "Your expense submission had errors",
+                    "body": "@concat('Hi ', coalesce(body('Parse_expense_JSON')?['employee_name'], 'there'), ',\n\nYour expense submission could not be processed:\n', join(body('Parse_validation_result')?['errors'], '\n'))"
+                  },
+                  "retryPolicy": { "type": "exponential", "count": 6, "interval": "PT15S", "maximumInterval": "PT2M" }
+                },
+                "runAfter": {}
+              }
+            },
+            "else": { "actions": {} },
+            "runAfter": {}
+          }
+        }
+      }
+    }
+  },
+  "outputs": {}
+}

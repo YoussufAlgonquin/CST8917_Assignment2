@@ -1,0 +1,126 @@
+### Version A - Durable Functions: Expense Approval Workflow
+### Deployed base URL (Canada Central, Consumption plan, Python v2 model)
+@baseUrl = https://func-cst8917-durable-yh.azurewebsites.net
+### For local testing (func start), use instead:
+# @baseUrl = http://localhost:7071
+
+### ---------------------------------------------------------------------
+### Scenario 1: Valid expense under $100 -> Auto-approved
+### No manager action needed. Check the returned statusQueryGetUri after
+### a few seconds and confirm runtimeStatus = Completed, outcome = auto_approved.
+### ---------------------------------------------------------------------
+POST {{baseUrl}}/api/expenses
+Content-Type: application/json
+
+{
+  "employee_name": "Alice Chen",
+  "employee_email": "g6youssuf@gmail.com",
+  "amount": 45.00,
+  "category": "meals",
+  "description": "Team lunch with client",
+  "manager_email": "g6youssuf@gmail.com"
+}
+
+### Poll status (replace {instanceId} / paste the statusQueryGetUri returned above)
+GET {{baseUrl}}/runtime/webhooks/durabletask/instances/{instanceId}
+
+
+### ---------------------------------------------------------------------
+### Scenario 2: Valid expense >= $100, manager approves -> Approved
+### 1. POST this to start the orchestration and capture the instance id
+###    from the response (also visible in the "id" field).
+### 2. Within 90 seconds (MANAGER_APPROVAL_TIMEOUT_SECONDS), call the
+###    "Manager approves" request below with that instance id.
+### 3. Poll status - runtimeStatus = Completed, outcome = approved.
+### ---------------------------------------------------------------------
+POST {{baseUrl}}/api/expenses
+Content-Type: application/json
+
+{
+  "employee_name": "Bob Martins",
+  "employee_email": "g6youssuf@gmail.com",
+  "amount": 300.00,
+  "category": "travel",
+  "description": "Conference flight",
+  "manager_email": "g6youssuf@gmail.com"
+}
+
+### Manager approves (replace {instanceId})
+POST {{baseUrl}}/api/expenses/{instanceId}/decision?decision=approved
+
+
+### ---------------------------------------------------------------------
+### Scenario 3: Valid expense >= $100, manager rejects -> Rejected
+### ---------------------------------------------------------------------
+POST {{baseUrl}}/api/expenses
+Content-Type: application/json
+
+{
+  "employee_name": "Carla Reyes",
+  "employee_email": "g6youssuf@gmail.com",
+  "amount": 150.00,
+  "category": "supplies",
+  "description": "Office chair",
+  "manager_email": "g6youssuf@gmail.com"
+}
+
+### Manager rejects (replace {instanceId})
+POST {{baseUrl}}/api/expenses/{instanceId}/decision?decision=rejected
+
+
+### ---------------------------------------------------------------------
+### Scenario 4: Valid expense >= $100, no manager response -> Escalated
+### Just submit and wait past MANAGER_APPROVAL_TIMEOUT_SECONDS (90s in
+### this deployment) without calling the decision endpoint. The durable
+### timer fires, the orchestrator auto-approves and flags outcome=escalated.
+### ---------------------------------------------------------------------
+POST {{baseUrl}}/api/expenses
+Content-Type: application/json
+
+{
+  "employee_name": "Dana Okafor",
+  "employee_email": "g6youssuf@gmail.com",
+  "amount": 250.00,
+  "category": "equipment",
+  "description": "New monitor",
+  "manager_email": "g6youssuf@gmail.com"
+}
+
+### Poll status after ~100 seconds (replace {instanceId})
+GET {{baseUrl}}/runtime/webhooks/durabletask/instances/{instanceId}
+
+
+### ---------------------------------------------------------------------
+### Scenario 5: Missing required fields -> Validation error
+### validate_expense activity rejects it before any approval logic runs.
+### ---------------------------------------------------------------------
+POST {{baseUrl}}/api/expenses
+Content-Type: application/json
+
+{
+  "employee_name": "Evan Wu"
+}
+
+### Poll status (replace {instanceId}) - runtimeStatus = Completed,
+### outcome = validation_error, errors lists every missing field.
+GET {{baseUrl}}/runtime/webhooks/durabletask/instances/{instanceId}
+
+
+### ---------------------------------------------------------------------
+### Scenario 6: Invalid category -> Validation error
+### ---------------------------------------------------------------------
+POST {{baseUrl}}/api/expenses
+Content-Type: application/json
+
+{
+  "employee_name": "Fiona Blake",
+  "employee_email": "g6youssuf@gmail.com",
+  "amount": 60.00,
+  "category": "entertainment",
+  "description": "Client dinner",
+  "manager_email": "g6youssuf@gmail.com"
+}
+
+### Poll status (replace {instanceId}) - outcome = validation_error,
+### errors mentions the invalid category.
+GET {{baseUrl}}/runtime/webhooks/durabletask/instances/{instanceId}

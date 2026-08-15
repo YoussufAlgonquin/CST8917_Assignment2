@@ -1,0 +1,140 @@
+### Version B - Logic Apps + Service Bus: Expense Approval Workflow
+### The producer function drops the expense on the "expense-requests" Service
+### Bus queue; the Logic App (logic-cst8917-a2-yh) is triggered by the queue
+### and does all orchestration. There is no synchronous response describing
+### the outcome - check the Logic App run history in the Azure Portal (or the
+### "expenseId" trail below) to see how each request was processed.
+@baseUrl = https://func-cst8917-valid-yh.azurewebsites.net
+### For local testing (func start) of just the validation/decision functions:
+# @baseUrl = http://localhost:7071
+
+### ---------------------------------------------------------------------
+### Scenario 1: Valid expense under $100 -> Auto-approved
+### Logic App: Condition_Is_Valid=true -> Condition_Auto_Approve=true ->
+### outcome=approved -> published to expense-outcomes topic -> approved-sub.
+### ---------------------------------------------------------------------
+POST {{baseUrl}}/api/expenses
+Content-Type: application/json
+
+{
+  "employee_name": "Alice Chen",
+  "employee_email": "g6youssuf@gmail.com",
+  "amount": 45.00,
+  "category": "meals",
+  "description": "Team lunch with client",
+  "manager_email": "g6youssuf@gmail.com"
+}
+
+
+### ---------------------------------------------------------------------
+### Scenario 2: Valid expense >= $100, manager approves -> Approved
+### 1. POST this to queue the expense and capture "expenseId" from the
+###    response.
+### 2. Within 90 seconds, call the "Manager approves" request below with
+###    that expenseId (the Logic App's Until loop polls every 10s).
+### 3. outcome=approved -> published to expense-outcomes topic -> approved-sub.
+### ---------------------------------------------------------------------
+POST {{baseUrl}}/api/expenses
+Content-Type: application/json
+
+{
+  "employee_name": "Bob Martins",
+  "employee_email": "g6youssuf@gmail.com",
+  "amount": 300.00,
+  "category": "travel",
+  "description": "Conference flight",
+  "manager_email": "g6youssuf@gmail.com"
+}
+
+### Manager approves (replace {expenseId})
+POST {{baseUrl}}/api/expenses/{expenseId}/decision?decision=approved
+
+
+### ---------------------------------------------------------------------
+### Scenario 3: Valid expense >= $100, manager rejects -> Rejected
+### ---------------------------------------------------------------------
+POST {{baseUrl}}/api/expenses
+Content-Type: application/json
+
+{
+  "employee_name": "Carla Reyes",
+  "employee_email": "g6youssuf@gmail.com",
+  "amount": 150.00,
+  "category": "supplies",
+  "description": "Office chair",
+  "manager_email": "g6youssuf@gmail.com"
+}
+
+### Manager rejects (replace {expenseId})
+POST {{baseUrl}}/api/expenses/{expenseId}/decision?decision=rejected
+
+
+### ---------------------------------------------------------------------
+### Scenario 4: Valid expense >= $100, no manager response -> Escalated
+### Just submit and wait past the 90-second window without calling the
+### decision endpoint. The Until loop's elapsed counter reaches 90,
+### decisionStatus stays 'pending', outcome=escalated -> escalated-sub.
+### ---------------------------------------------------------------------
+POST {{baseUrl}}/api/expenses
+Content-Type: application/json
+
+{
+  "employee_name": "Dana Okafor",
+  "employee_email": "g6youssuf@gmail.com",
+  "amount": 250.00,
+  "category": "equipment",
+  "description": "New monitor",
+  "manager_email": "g6youssuf@gmail.com"
+}
+
+
+### ---------------------------------------------------------------------
+### Scenario 5: Missing required fields -> Validation error
+### validate_expense_http rejects it; Condition_Is_Valid takes the false
+### branch and emails the employee the error list (no topic publish).
+### ---------------------------------------------------------------------
+POST {{baseUrl}}/api/expenses
+Content-Type: application/json
+
+{
+  "employee_name": "Evan Wu"
+}
+
+
+### ---------------------------------------------------------------------
+### Scenario 6: Invalid category -> Validation error
+### ---------------------------------------------------------------------
+POST {{baseUrl}}/api/expenses
+Content-Type: application/json
+
+{
+  "employee_name": "Fiona Blake",
+  "employee_email": "g6youssuf@gmail.com",
+  "amount": 60.00,
+  "category": "entertainment",
+  "description": "Client dinner",
+  "manager_email": "g6youssuf@gmail.com"
+}
+
+
+### ---------------------------------------------------------------------
+### Supporting calls used directly against the validation Function App
+### (these are what the Logic App itself calls as HTTP actions - useful
+### for isolating a bug in validation vs. in the workflow).
+### ---------------------------------------------------------------------
+
+### Validate only (no queueing)
+POST {{baseUrl}}/api/validate
+Content-Type: application/json
+
+{
+  "employee_name": "Direct Validate Test",
+  "employee_email": "g6youssuf@gmail.com",
+  "amount": 10,
+  "category": "travel",
+  "description": "d",
+  "manager_email": "m@x.com"
+}
+
+### Check whether a manager decision has been recorded yet (replace {expenseId})
+GET {{baseUrl}}/api/expenses/{expenseId}/decision-status

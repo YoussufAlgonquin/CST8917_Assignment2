@@ -1,0 +1,13 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "FUNCTIONS_WORKER_RUNTIME": "python",
+    "ACS_CONNECTION_STRING": "endpoint=https://<your-acs-resource>.communication.azure.com/;accesskey=<your-access-key>",
+    "ACS_SENDER_ADDRESS": "DoNotReply@<your-azure-managed-domain>.azurecomm.net",
+    "MANAGER_APPROVAL_TIMEOUT_SECONDS": "90"
+  },
+  "Host": {
+    "CORS": "*"
+  }
+}
